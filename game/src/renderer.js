@@ -6,8 +6,9 @@
 import { cellHash, clamp, formatClock, formatPar, lerp } from './rng.js';
 import { drawMinimap, gateBearing, roundRect } from './minimap.js';
 import { exploredPercent } from './levels.js';
-import { LEVELS, MODES, DIFFICULTIES } from './biomes.js';
+import { LEVELS, MODES, DIFFICULTIES, BIOMES, BIOME_ORDER } from './biomes.js';
 import { CONTROL_LINES } from './input.js';
+import { relicById, achievementById, ACHIEVEMENTS } from './relics.js';
 
 export const STAGE_W = 1280;
 export const STAGE_H = 480;
@@ -91,13 +92,19 @@ export class Renderer {
     ctx.clip();
 
     this.drawFloors(game, proj);
+    this.drawPortalLinks(game, proj);
     this.drawFloorFeatures(game, proj);
     this.drawPickups(game, proj);
     this.drawGate(game, proj);
     this.drawWalls(game, proj);
+    this.drawWallFinials(game, proj);
     this.drawSentinels(game, proj);
+    if (game.world.warden && !game.world.warden.banished) {
+      this.drawSentinelFigure(game, proj, game.world.warden, true);
+    }
     game.particles.draw(ctx, proj.project, proj.unit, proj.view);
     this.drawFog(game, proj, fogScale);
+    this.drawPointLights(game, proj);
     this.drawGateBeacon(game, proj);
     this.drawPlayer(game, proj);
     this.drawLanternGlow(game, proj);
@@ -193,6 +200,19 @@ export class Renderer {
         ctx.lineWidth = 1;
         roundRect(ctx, p.x + inset, p.y + inset, unit - inset * 2, unit - inset * 2, unit * 0.16);
         ctx.stroke();
+        ctx.globalAlpha = 1;
+        // Biome floor sheen: water glint, ember warmth, marble polish,
+        // dusk gold — a slow diagonal shimmer unique to each garden.
+        const shimmer = 0.5 + 0.5 * Math.sin(game.time * 1.3 + (x + y) * 0.7);
+        ctx.fillStyle = biome.floorGlow ?? 'rgba(255,215,106,0.08)';
+        ctx.globalAlpha = 0.35 + shimmer * 0.65;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y + unit);
+        ctx.lineTo(p.x + unit * 0.55, p.y);
+        ctx.lineTo(p.x + unit, p.y);
+        ctx.lineTo(p.x + unit * 0.45, p.y + unit);
+        ctx.closePath();
+        ctx.fill();
         ctx.globalAlpha = 1;
         this.drawCellDecor(game, x, y, p, unit);
       }
@@ -359,6 +379,59 @@ export class Renderer {
       ctx.beginPath();
       ctx.ellipse(p.x, p.y, unit * 0.3, unit * 0.38, 0, 0, Math.PI * 2);
       ctx.fill();
+      // Pair glyph crowning the ring.
+      ctx.fillStyle = '#e6dbff';
+      ctx.font = `bold ${Math.round(unit * 0.3)}px ${SERIF}`;
+      ctx.textAlign = 'center';
+      ctx.shadowColor = '#b48cff';
+      ctx.shadowBlur = 8;
+      ctx.fillText(portal.glyph ?? '✦', p.x, p.y - unit * 0.52);
+      ctx.restore();
+    }
+    // Clockwork snares: toothed brass jaws waiting on the path.
+    for (const snare of world.snares ?? []) {
+      const p = proj.project(snare.x, snare.y);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      const jaw = snare.sprung ? 0.06 : 0.34 + 0.05 * Math.sin(game.time * 2.4 + snare.seed);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath();
+      ctx.ellipse(0, unit * 0.1, unit * 0.3, unit * 0.12, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.rotate(side * jaw);
+        ctx.strokeStyle = snare.sprung ? '#6d6357' : '#c9a227';
+        ctx.lineWidth = 3.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, unit * 0.27, side > 0 ? -0.4 : Math.PI - 1.1, side > 0 ? 1.1 : Math.PI + 0.4);
+        ctx.stroke();
+        ctx.fillStyle = snare.sprung ? '#6d6357' : '#ffd76a';
+        for (let tooth = 0; tooth < 5; tooth++) {
+          const a = (side > 0 ? -0.25 : Math.PI - 0.95) + tooth * 0.3;
+          const tx = Math.cos(a) * unit * 0.27;
+          const ty = Math.sin(a) * unit * 0.27;
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(tx * 0.78, ty * 0.78);
+          ctx.lineTo(tx + 3, ty + 2);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      ctx.fillStyle = snare.sprung ? '#8a7a5c' : '#ffb35c';
+      ctx.beginPath();
+      ctx.arc(0, 0, unit * 0.09, 0, Math.PI * 2);
+      ctx.fill();
+      if (!snare.sprung) {
+        ctx.font = `bold ${Math.round(unit * 0.26)}px ${SANS}`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffb35c';
+        ctx.shadowColor = 'rgba(0,0,0,0.85)';
+        ctx.shadowBlur = 4;
+        ctx.fillText('⚠', 0, -unit * 0.42);
+      }
       ctx.restore();
     }
     // Vine switches: brass floor plates.
@@ -441,6 +514,53 @@ export class Renderer {
       ctx.fillRect(unit * 0.28, 0, 4, unit * 0.17);
       ctx.restore();
     }
+    // Clockwork relics on little brass pedestals, glyph glowing.
+    for (const relic of world.relics ?? []) {
+      if (relic.taken) continue;
+      const def = relicById(relic.relicId);
+      const bob = Math.sin(game.time * 2.1 + relic.bobPhase) * unit * 0.06;
+      const p = proj.project(relic.x, relic.y);
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y + unit * 0.3, unit * 0.26, unit * 0.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5a5148';
+      ctx.beginPath();
+      ctx.moveTo(p.x - unit * 0.2, p.y + unit * 0.3);
+      ctx.lineTo(p.x - unit * 0.12, p.y + unit * 0.08);
+      ctx.lineTo(p.x + unit * 0.12, p.y + unit * 0.08);
+      ctx.lineTo(p.x + unit * 0.2, p.y + unit * 0.3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#c9a227';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      // Rotating halo ring.
+      ctx.save();
+      ctx.translate(p.x, p.y - unit * 0.12 + bob);
+      ctx.rotate(game.time * 1.4 + relic.bobPhase);
+      ctx.strokeStyle = def.color;
+      ctx.globalAlpha = 0.75;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, unit * 0.3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      ctx.font = `${Math.round(unit * 0.44)}px ${SERIF}`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = def.color;
+      ctx.shadowColor = def.color;
+      ctx.shadowBlur = 16;
+      ctx.fillText(def.glyph, p.x, p.y + bob);
+      ctx.font = `bold ${Math.max(9, Math.round(unit * 0.19))}px ${SANS}`;
+      ctx.fillStyle = '#fff3c4';
+      ctx.shadowColor = 'rgba(0,0,0,0.9)';
+      ctx.shadowBlur = 4;
+      ctx.fillText(def.name.toUpperCase(), p.x, p.y + unit * 0.52);
+      ctx.restore();
+    }
     for (const heart of world.hearts) {
       if (heart.taken) continue;
       const bob = Math.sin(game.time * 2.4 + heart.bobPhase) * unit * 0.05;
@@ -472,6 +592,41 @@ export class Renderer {
     ctx.fillStyle = '#6d6357';
     roundRect(ctx, p.x - unit * 0.48, p.y - unit * 0.56, unit * 0.96, unit * 0.18, 5);
     ctx.fill();
+    // Heraldic banners hanging from the lintel, swaying in the dusk.
+    for (const side of [-1, 1]) {
+      const bx = p.x + side * unit * 0.34;
+      const sway = Math.sin(game.time * 2.2 + side) * 3;
+      ctx.fillStyle = locked ? '#7a2e3a' : '#1d5a54';
+      ctx.beginPath();
+      ctx.moveTo(bx - 7, p.y - unit * 0.4);
+      ctx.lineTo(bx + 7, p.y - unit * 0.4);
+      ctx.lineTo(bx + 7 + sway, p.y + unit * 0.08);
+      ctx.lineTo(bx + sway, p.y - unit * 0.02);
+      ctx.lineTo(bx - 7 + sway, p.y + unit * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#c9a227';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      drawStar(ctx, bx + sway * 0.5, p.y - unit * 0.24, 4.4, '#ffd76a');
+    }
+    // Sunburst rays when the gate stands open.
+    if (!locked) {
+      ctx.save();
+      ctx.translate(p.x, p.y - unit * 0.1);
+      ctx.rotate(game.time * 0.35);
+      ctx.fillStyle = 'rgba(255, 220, 130, 0.16)';
+      for (let ray = 0; ray < 8; ray++) {
+        ctx.rotate(Math.PI / 4);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(unit * 0.95, -unit * 0.09);
+        ctx.lineTo(unit * 0.95, unit * 0.09);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
     // Gilded bars / open glow.
     if (locked) {
       ctx.strokeStyle = '#c9a227';
@@ -738,6 +893,17 @@ export class Renderer {
       }
     }
 
+    // Lit top face: a bright ridge along the wall's upper edge gives
+    // every segment a carved, three-dimensional read in screenshots.
+    ctx.strokeStyle = biome.wallTop ?? biome.wallLeafLight;
+    ctx.globalAlpha = 0.85;
+    ctx.lineWidth = Math.max(2.4, thickness * 0.2);
+    ctx.beginPath();
+    if (seg.wall === 'n') { ctx.moveTo(a.x, a.y - thickness * 0.4); ctx.lineTo(b.x, b.y - thickness * 0.4); }
+    else { ctx.moveTo(a.x - thickness * 0.4, a.y); ctx.lineTo(b.x - thickness * 0.4, b.y); }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
     if (breakable && !breakable.broken) {
       // Crack lines + a hint chevron: dash through me.
       const mx = (a.x + b.x) / 2;
@@ -763,15 +929,181 @@ export class Renderer {
     ctx.restore();
   }
 
-  drawSentinels(game, proj) {
+  /** Dashed violet arc linking each portal pair once both ends are mapped. */
+  drawPortalLinks(game, proj) {
     const { ctx } = this;
-    const { unit } = proj;
+    const world = game.world;
+    const drawn = new Set();
+    for (const portal of world.portals) {
+      if (drawn.has(portal.pairId)) continue;
+      drawn.add(portal.pairId);
+      const twin = world.portals.find((p) => p.pairId === portal.pairId && p !== portal);
+      if (!twin) continue;
+      if (!world.explored[portal.cell.y][portal.cell.x] || !world.explored[twin.cell.y][twin.cell.x]) continue;
+      const a = proj.project(portal.x, portal.y);
+      const b = proj.project(twin.x, twin.y);
+      const mx = (a.x + b.x) / 2;
+      const my = Math.min(a.y, b.y) - Math.hypot(b.x - a.x, b.y - a.y) * 0.16 - 26;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(180, 140, 255, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 7]);
+      ctx.lineDashOffset = -game.time * 30;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(mx, my, b.x, b.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#d9c6ff';
+      ctx.font = `bold 13px ${SERIF}`;
+      ctx.textAlign = 'center';
+      ctx.shadowColor = 'rgba(0,0,0,0.8)';
+      ctx.shadowBlur = 4;
+      ctx.fillText(portal.glyph ?? '✦', mx, my + 14);
+      ctx.restore();
+    }
+  }
+
+  /** Coloured light pools around gate, keys, relics and portals. */
+  drawPointLights(game, proj) {
+    const { ctx } = this;
+    const world = game.world;
+    const pools = [
+      { x: world.gate.x, y: world.gate.y, color: '255, 215, 106', r: 2.1 },
+      ...world.keys.filter((k) => !k.taken).map((k) => ({ x: k.x, y: k.y, color: '255, 215, 106', r: 1.25 })),
+      ...(world.relics ?? []).filter((r) => !r.taken).map((r) => ({ x: r.x, y: r.y, color: '190, 160, 255', r: 1.45 })),
+      ...world.portals.map((p) => ({ x: p.x, y: p.y, color: '160, 120, 255', r: 1.3 })),
+    ];
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const pool of pools) {
+      const p = proj.project(pool.x, pool.y);
+      const radius = proj.unit * pool.r * (1 + 0.07 * Math.sin(game.time * 3 + pool.x));
+      const glow = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, radius);
+      glow.addColorStop(0, `rgba(${pool.color}, 0.30)`);
+      glow.addColorStop(1, `rgba(${pool.color}, 0)`);
+      ctx.fillStyle = glow;
+      ctx.fillRect(p.x - radius, p.y - radius, radius * 2, radius * 2);
+    }
+    ctx.restore();
+  }
+
+  /** Finials on wall junctions: brass balls, bells, flames or orbs. */
+  drawWallFinials(game, proj) {
+    const { ctx } = this;
+    const world = game.world;
+    const biome = world.biome;
+    const { x0, x1, y0, y1 } = this.visibleCells(game, proj);
+    for (let y = y0; y <= y1 + 1; y++) {
+      for (let x = x0; x <= x1 + 1; x++) {
+        // A junction worth crowning: walls running both ways from here.
+        const cell = world.cells[clamp(y, 0, world.rows - 1)][clamp(x, 0, world.cols - 1)];
+        const east = x < world.cols && cell.walls.n;
+        const south = y < world.rows && cell.walls.w;
+        if (!east || !south) continue;
+        if (cellHash(x, y, 313) < 0.55) continue;
+        const p = proj.project(x, y);
+        ctx.save();
+        if (biome.finial === 'flame') {
+          const flicker = 1 + 0.22 * Math.sin(game.time * 9 + x * 2 + y);
+          ctx.shadowColor = '#ffb35c';
+          ctx.shadowBlur = 14;
+          ctx.fillStyle = '#ffcf7a';
+          ctx.beginPath();
+          ctx.ellipse(p.x, p.y - 9 * flicker, 4.6, 8.5 * flicker, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#ff8a3a';
+          ctx.beginPath();
+          ctx.ellipse(p.x, p.y - 6 * flicker, 2.6, 5 * flicker, 0, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (biome.finial === 'bell') {
+          ctx.fillStyle = '#7fd4c1';
+          ctx.strokeStyle = 'rgba(10,30,34,0.8)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(p.x - 6, p.y + 3);
+          ctx.quadraticCurveTo(p.x - 6, p.y - 9, p.x, p.y - 11);
+          ctx.quadraticCurveTo(p.x + 6, p.y - 9, p.x + 6, p.y + 3);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#e8fff8';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y + 5, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (biome.finial === 'orb') {
+          ctx.shadowColor = '#cfd6ff';
+          ctx.shadowBlur = 13;
+          const orb = ctx.createRadialGradient(p.x - 2, p.y - 9, 1, p.x, p.y - 6, 8);
+          orb.addColorStop(0, '#ffffff');
+          orb.addColorStop(1, '#7a84d4');
+          ctx.fillStyle = orb;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y - 6, 6.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(232,228,255,0.8)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.ellipse(p.x, p.y - 6, 10, 3.4, -0.5, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          const ball = ctx.createRadialGradient(p.x - 2, p.y - 9, 1, p.x, p.y - 6, 8);
+          ball.addColorStop(0, '#fff3c4');
+          ball.addColorStop(0.6, '#c9a227');
+          ball.addColorStop(1, '#6d5514');
+          ctx.fillStyle = ball;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y - 6, 6.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  drawSentinels(game, proj) {
     for (const sentinel of game.world.sentinels) {
+      this.drawSentinelFigure(game, proj, sentinel, false);
+    }
+  }
+
+  /** One brass owl; the Warden is the same bird, crowned and huge. */
+  drawSentinelFigure(game, proj, sentinel, isWarden) {
+    const { ctx } = this;
+    const unit = proj.unit * (isWarden ? 1.55 : 1);
+    {
       const p = proj.project(sentinel.x, sentinel.y);
-      if (p.x < -60 || p.x > VIEW_W + 60 || p.y < -60 || p.y > STAGE_H + 60) continue;
+      if (p.x < -90 || p.x > VIEW_W + 90 || p.y < -90 || p.y > STAGE_H + 90) return;
       const bob = Math.sin(game.time * 3 + sentinel.bobPhase) * 2.2;
       ctx.save();
       ctx.translate(p.x, p.y + bob);
+      if (isWarden) {
+        // Aura ring + crown: nobody mistakes the boss for a patrol.
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 90, 74, ${0.55 + 0.3 * Math.sin(game.time * 4)})`;
+        ctx.lineWidth = 2.6;
+        ctx.setLineDash([7, 6]);
+        ctx.lineDashOffset = -game.time * 26;
+        ctx.beginPath();
+        ctx.ellipse(0, unit * 0.34 - bob, unit * 0.52, unit * 0.2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      // Flapping brass wings.
+      const flap = Math.sin(game.time * (sentinel.state === 'chase' ? 11 : 5) + sentinel.bobPhase) * 0.5;
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.translate(side * unit * 0.26, -unit * 0.05);
+        ctx.rotate(side * (0.5 + flap * 0.45));
+        ctx.fillStyle = isWarden ? '#8a5a1d' : '#a87f36';
+        ctx.beginPath();
+        ctx.ellipse(side * unit * 0.16, 0, unit * 0.2, unit * 0.09, side * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(74, 58, 12, 0.8)';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.restore();
+      }
       // Shadow.
       ctx.fillStyle = 'rgba(0,0,0,0.35)';
       ctx.beginPath();
@@ -856,6 +1188,46 @@ export class Renderer {
         ctx.shadowBlur = 4;
         ctx.fillText('!', 0, -unit * 0.52);
       }
+      if (isWarden) {
+        // Crown of three brass spikes with a ruby heart.
+        ctx.save();
+        ctx.translate(0, -unit * 0.42);
+        ctx.fillStyle = '#ffd76a';
+        ctx.strokeStyle = '#8a6a14';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-unit * 0.24, 0);
+        ctx.lineTo(-unit * 0.24, -unit * 0.2);
+        ctx.lineTo(-unit * 0.12, -unit * 0.06);
+        ctx.lineTo(0, -unit * 0.28);
+        ctx.lineTo(unit * 0.12, -unit * 0.06);
+        ctx.lineTo(unit * 0.24, -unit * 0.2);
+        ctx.lineTo(unit * 0.24, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ff4a5a';
+        ctx.shadowColor = '#ff4a5a';
+        ctx.shadowBlur = 9;
+        ctx.beginPath();
+        ctx.arc(0, -unit * 0.05, unit * 0.055, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        // HP pips: three dash strikes to banish.
+        for (let i = 0; i < sentinel.hpMax; i++) {
+          ctx.fillStyle = i < sentinel.hp ? '#ff5a4a' : 'rgba(255,255,255,0.22)';
+          ctx.beginPath();
+          ctx.arc((i - (sentinel.hpMax - 1) / 2) * unit * 0.2, -unit * 0.82, unit * 0.065, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.font = `bold ${Math.round(unit * 0.17)}px ${SANS}`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffb3a3';
+        ctx.shadowColor = 'rgba(0,0,0,0.85)';
+        ctx.shadowBlur = 4;
+        ctx.fillText('♜ WARDEN', 0, -unit * 0.94);
+        ctx.shadowBlur = 0;
+      }
       ctx.restore();
     }
   }
@@ -877,6 +1249,19 @@ export class Renderer {
     ctx.beginPath();
     ctx.ellipse(0, unit * 0.32, unit * 0.24, unit * 0.09, 0, 0, Math.PI * 2);
     ctx.fill();
+    // Lantern light cone sweeping ahead of the gardener.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const cone = ctx.createRadialGradient(0, 0, 4, 0, 0, unit * 2.6);
+    cone.addColorStop(0, 'rgba(255, 220, 140, 0.20)');
+    cone.addColorStop(1, 'rgba(255, 220, 140, 0)');
+    ctx.fillStyle = cone;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, unit * 2.6, player.facing - 0.62, player.facing + 0.62);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
     ctx.translate(0, -bob);
     // Cloak: deep teal with gold hem, flaring with motion.
     const flare = clamp(player.speedNow / 6, 0, 1) * unit * 0.08;
@@ -952,6 +1337,21 @@ export class Renderer {
     roundRect(ctx, lx - 4.5, ly - unit * 0.14 + 3, 9, 12, 2);
     ctx.fill();
     ctx.restore();
+    // Snare chains while rooted.
+    if ((player.snared ?? 0) > 0) {
+      ctx.strokeStyle = '#ffb35c';
+      ctx.lineWidth = 3;
+      for (const off of [-0.16, 0, 0.16]) {
+        ctx.beginPath();
+        ctx.moveTo(off * unit - 6, unit * 0.34);
+        ctx.quadraticCurveTo(off * unit, unit * 0.1, off * unit + 6, unit * 0.34);
+        ctx.stroke();
+      }
+      ctx.font = `bold ${Math.round(unit * 0.3)}px ${SANS}`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffb35c';
+      ctx.fillText('⚠', 0, -unit * 0.72);
+    }
     ctx.restore();
   }
 
@@ -960,7 +1360,7 @@ export class Renderer {
     const world = game.world;
     const { unit } = proj;
     const { x0, x1, y0, y1 } = this.visibleCells(game, proj);
-    const light = game.difficulty.lightRadius;
+    const light = game.lightRadius ? game.lightRadius() : game.difficulty.lightRadius;
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const d = Math.hypot(x + 0.5 - game.player.x, y + 0.5 - game.player.y);
@@ -980,7 +1380,7 @@ export class Renderer {
   drawLanternGlow(game, proj) {
     const { ctx } = this;
     const p = proj.project(game.player.x, game.player.y);
-    const radius = proj.unit * game.difficulty.lightRadius * 0.95;
+    const radius = proj.unit * (game.lightRadius ? game.lightRadius() : game.difficulty.lightRadius) * 0.95;
     const glow = ctx.createRadialGradient(p.x, p.y, 8, p.x, p.y, radius);
     glow.addColorStop(0, 'rgba(255, 214, 130, 0.30)');
     glow.addColorStop(0.55, 'rgba(255, 190, 90, 0.12)');
@@ -1253,9 +1653,52 @@ export class Renderer {
     ctx.fillText(`EXIT ${gateBearing(world, game.player)}`, pad + innerW, y);
     ctx.textAlign = 'left';
     y += 8;
-    const mapH = 148;
+    const mapH = 102;
     drawMinimap(ctx, world, game.player, { x: pad, y, w: innerW, h: mapH }, { time: game.time });
-    y += mapH + 16;
+    y += mapH + 14;
+
+    // Relics held this run + Warden status: the v2 systems, on show.
+    ctx.fillStyle = 'rgba(242,230,200,0.65)';
+    ctx.font = `bold 10px ${SANS}`;
+    ctx.fillText('RELICS', pad, y);
+    if (world.warden) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = world.warden.banished ? '#9fd49a' : '#ff9a8a';
+      ctx.fillText(world.warden.banished ? '♜ WARDEN BANISHED' : `♜ WARDEN ${'♥'.repeat(world.warden.hp)}${'·'.repeat(world.warden.hpMax - world.warden.hp)}`, pad + innerW, y);
+      ctx.textAlign = 'left';
+    }
+    y += 8;
+    const held = game.run.relicsHeld ?? [];
+    if (!held.length) {
+      ctx.fillStyle = 'rgba(242,230,200,0.5)';
+      ctx.font = `italic 11px ${SERIF}`;
+      ctx.fillText((world.relics ?? []).length ? 'A relic sleeps in a dead end…' : 'No relic in this depth', pad, y + 14);
+      y += 24;
+    } else {
+      held.forEach((id, i) => {
+        const def = relicById(id);
+        const rx = pad + i * 62;
+        ctx.save();
+        ctx.fillStyle = 'rgba(201,162,39,0.16)';
+        roundRect(ctx, rx, y, 56, 30, 7);
+        ctx.fill();
+        ctx.strokeStyle = def.color;
+        ctx.lineWidth = 1.4;
+        roundRect(ctx, rx, y, 56, 30, 7);
+        ctx.stroke();
+        ctx.font = `17px ${SERIF}`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = def.color;
+        ctx.shadowColor = def.color;
+        ctx.shadowBlur = 8;
+        ctx.fillText(def.glyph, rx + 28, y + 21);
+        ctx.restore();
+      });
+      ctx.fillStyle = 'rgba(242,230,200,0.85)';
+      ctx.font = `10.5px ${SANS}`;
+      ctx.fillText(fitText(ctx, held.map((id) => relicById(id).name).join(' · '), innerW), pad, y + 44);
+      y += 54;
+    }
 
     // Legend + seed + controls footer.
     ctx.font = `10.5px ${SANS}`;
@@ -1304,35 +1747,95 @@ export class Renderer {
 
   drawTitle(game) {
     const { ctx } = this;
-    // Left: title block. Right: mode menu over the dim garden.
+    // Poster left, mode menu right, biome strip along the bottom.
     ctx.save();
+    // Ornamental double frame with corner flourishes.
+    ctx.strokeStyle = 'rgba(201, 162, 39, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(18, 18, STAGE_W - 36, STAGE_H - 36);
+    ctx.strokeStyle = 'rgba(201, 162, 39, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(26, 26, STAGE_W - 52, STAGE_H - 52);
+    for (const [cx, cy] of [[18, 18], [STAGE_W - 18, 18], [18, STAGE_H - 18], [STAGE_W - 18, STAGE_H - 18]]) {
+      drawStar(ctx, cx, cy, 9, '#ffd76a');
+    }
     ctx.textAlign = 'left';
     ctx.fillStyle = 'rgba(255, 215, 106, 0.95)';
-    ctx.font = `bold 15px ${SANS}`;
-    ctx.fillText('A  C L O C K W O R K   B O T A N I C A L   L A B Y R I N T H', 56, 86);
-    ctx.shadowColor = 'rgba(0,0,0,0.85)';
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = '#fff3c4';
-    ctx.font = `bold 64px ${SERIF}`;
-    ctx.fillText('The Gilded', 52, 152);
-    ctx.fillText('Hedge', 52, 216);
+    ctx.font = `bold 14px ${SANS}`;
+    ctx.fillText('A  C L O C K W O R K   B O T A N I C A L   L A B Y R I N T H', 56, 70);
+    // Gilded gradient title with a soft drop shadow.
+    ctx.shadowColor = 'rgba(0,0,0,0.9)';
+    ctx.shadowBlur = 20;
+    ctx.shadowOffsetY = 5;
+    const gold = ctx.createLinearGradient(0, 84, 0, 196);
+    gold.addColorStop(0, '#fff8dc');
+    gold.addColorStop(0.45, '#ffd76a');
+    gold.addColorStop(0.75, '#c9a227');
+    gold.addColorStop(1, '#ffe9a3');
+    ctx.fillStyle = gold;
+    ctx.font = `bold 68px ${SERIF}`;
+    ctx.fillText('The Gilded', 52, 140);
+    ctx.fillText('Hedge', 52, 206);
     ctx.shadowBlur = 0;
-    ctx.fillStyle = 'rgba(242, 230, 200, 0.92)';
-    ctx.font = `italic 17px ${SERIF}`;
-    wrapText(ctx, 'Twelve named depths of brass-trimmed hedge, flooded crypt, ember glasshouse and moonlit observatory. Find the keys, map every corridor, and reach the gilded gate before the sentinels wind down.', 56, 248, 500, 24);
+    ctx.shadowOffsetY = 0;
+    // Flourish rule under the title.
+    ctx.strokeStyle = '#c9a227';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(56, 224);
+    ctx.lineTo(250, 224);
+    ctx.moveTo(286, 224);
+    ctx.lineTo(480, 224);
+    ctx.stroke();
+    drawStar(ctx, 268, 224, 8, '#ffd76a');
+    ctx.fillStyle = 'rgba(242, 230, 200, 0.94)';
+    ctx.font = `italic 16px ${SERIF}`;
+    wrapText(ctx, 'Twelve named depths of brass-trimmed hedge, flooded crypt, ember glasshouse and moonlit observatory. Claim clockwork relics, banish the gate Wardens, and reach the gilded gate before the sentinels wind down.', 56, 252, 510, 23);
     // Feature strip.
     ctx.font = `12.5px ${SANS}`;
     ctx.fillStyle = '#9fd49a';
     const features = [
       '✦ 4 maze algorithms · seeded gardens you can share',
+      '✦ 8 clockwork relics · crowned Wardens · snare traps',
       '✦ Fog of war + a map that fills as you explore',
-      '✦ Sentinels, thorns, portals, vine switches, cracked walls',
-      '✦ Timed, counted runs · S-rank par times · daily seed',
+      '✦ 12 achievements · S-rank par times · daily seed',
     ];
-    features.forEach((line, i) => ctx.fillText(line, 56, 352 + i * 21));
-    ctx.fillStyle = 'rgba(242,230,200,0.75)';
+    features.forEach((line, i) => ctx.fillText(line, 56, 330 + i * 20));
+    // Biome preview strip: four gardens, four weathers.
+    const stripY = 418;
+    BIOME_ORDER.forEach((id, i) => {
+      const biome = BIOMES[id];
+      const bx = 56 + i * 132;
+      const grad = ctx.createLinearGradient(bx, stripY, bx, stripY + 40);
+      grad.addColorStop(0, biome.sky[1]);
+      grad.addColorStop(1, biome.floorB);
+      ctx.fillStyle = grad;
+      roundRect(ctx, bx, stripY, 122, 40, 7);
+      ctx.fill();
+      ctx.strokeStyle = biome.wallTrim;
+      ctx.lineWidth = 1.4;
+      roundRect(ctx, bx, stripY, 122, 40, 7);
+      ctx.stroke();
+      // Mini maze glyph.
+      ctx.strokeStyle = biome.wallLeafLight;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bx + 12, stripY + 30);
+      ctx.lineTo(bx + 12, stripY + 12);
+      ctx.lineTo(bx + 34, stripY + 12);
+      ctx.lineTo(bx + 34, stripY + 24);
+      ctx.lineTo(bx + 52, stripY + 24);
+      ctx.stroke();
+      drawStar(ctx, bx + 66, stripY + 16, 5, biome.accent);
+      ctx.fillStyle = '#fff8e6';
+      ctx.font = `bold 10px ${SANS}`;
+      ctx.fillText(biome.name.replace('The ', '').toUpperCase(), bx + 10, stripY + 36);
+    });
+    ctx.fillStyle = 'rgba(242,230,200,0.8)';
     ctx.font = `12px ${SANS}`;
-    ctx.fillText(`Seed ${game.seedLabel}  (T: new seed)   ·   Depth unlocked: ${game.save.unlockedLevel}/12   ·   Shards gathered: ${game.save.totalShards}`, 56, 452);
+    const achCount = (game.save.achievements ?? []).length;
+    ctx.fillText(`Seed ${game.seedLabel} (T) · Depths ${game.save.unlockedLevel}/12 · ★ ${game.save.totalShards} · Achievements ${achCount}/${ACHIEVEMENTS.length}`, 56, 410);
     ctx.restore();
 
     // Menu panel.
@@ -1485,7 +1988,7 @@ export class Renderer {
     ctx.fillText('How to walk the Hedge', 230, 80);
     ctx.font = `13px ${SANS}`;
     ctx.fillStyle = 'rgba(242,230,200,0.88)';
-    wrapText(ctx, 'Reach the gilded EXIT gate. Deeper gates are locked: gather every brass key first. Your lantern reveals the maze and the sidebar map fills as you explore — the gate beacon always glimmers, but corridors must be earned. Star shards raise your score, thorns and brass sentinels cost hearts, portals fold the garden, vine switches open locked passages, and a dash shatters cracked walls.', 230, 108, 820, 19);
+    wrapText(ctx, 'Reach the gilded EXIT gate. Deeper gates are locked: gather every brass key first. Your lantern reveals the maze and the sidebar map fills as you explore. Claim clockwork relics in dead ends for passive powers, dash-strike the crowned Warden three times to banish it, and mind the snares — they root you and ring every sentinel awake. Portals fold the garden (matching glyphs, dashed arcs), vine switches open locked passages, and a dash shatters cracked walls.', 230, 104, 820, 19);
     let y = 196;
     for (const [keys, action] of CONTROL_LINES) {
       ctx.fillStyle = '#ffd76a';
@@ -1558,7 +2061,7 @@ export class Renderer {
       ['Hearts kept', `${result.hearts} / ${game.player.heartsMax}`],
       ['Score', `${result.score.toLocaleString('en-US')}${result.improved?.score ? '  ★ new best' : ''}`],
     ];
-    let y = 282;
+    let y = 276;
     for (const [label, value] of rows) {
       ctx.textAlign = 'left';
       ctx.fillStyle = 'rgba(242,230,200,0.68)';
@@ -1568,12 +2071,29 @@ export class Renderer {
       ctx.fillStyle = '#fff8e6';
       ctx.font = `bold 14px ${SANS}`;
       ctx.fillText(value, 684, y);
-      y += 22;
+      y += 20;
     }
+    // Relics carried out + achievements bloomed this run.
+    const held = result.relicsHeld ?? game.run.relicsHeld ?? [];
     ctx.textAlign = 'center';
+    if (held.length) {
+      ctx.font = `12px ${SANS}`;
+      ctx.fillStyle = 'rgba(242,230,200,0.75)';
+      const label = held.map((id) => `${relicById(id).glyph} ${relicById(id).name}`).join('   ');
+      ctx.fillText(`Relics: ${label}`, VIEW_W / 2, y + 4);
+      y += 20;
+    }
+    const earned = result.achievementsEarned ?? [];
+    if (earned.length) {
+      ctx.font = `bold 12.5px ${SANS}`;
+      ctx.fillStyle = '#ffd76a';
+      const label = earned.map((id) => `${achievementById(id).glyph} ${achievementById(id).name}`).join('   ·   ');
+      ctx.fillText(`✦ ${label}`, VIEW_W / 2, y + 4);
+      y += 20;
+    }
     ctx.fillStyle = '#9fd49a';
     ctx.font = `bold 14px ${SANS}`;
-    ctx.fillText(game.nextDepthLabel ?? 'Enter — next depth · Esc — title', VIEW_W / 2, 412);
+    ctx.fillText(game.nextDepthLabel ?? 'Enter — next depth · Esc — title', VIEW_W / 2, 414);
     ctx.restore();
   }
 

@@ -58,6 +58,34 @@ export class ParticleField {
     }
   }
 
+  /**
+   * Biome weather, always drifting through the frame: rose petals over
+   * the hedge, mist banks in the crypt, rising embers in the glasshouse,
+   * stardust under the observatory dome. This is the layer that makes
+   * each biome recognisable in a single screenshot.
+   */
+  seedWeather(cols, rows, biome, count = 70) {
+    const kind = biome.weather ?? 'petals';
+    for (let i = 0; i < count; i++) {
+      const base = {
+        kind: `weather-${kind}`,
+        x: this.rng.range(-0.5, cols + 0.5),
+        y: this.rng.range(-0.5, rows + 0.5),
+        life: this.rng.range(6, 18), maxLife: 18,
+        color: biome.weatherColor ?? biome.accent, drag: 1,
+      };
+      if (kind === 'petals') {
+        this.spawn({ ...base, vx: this.rng.range(-0.16, 0.02), vy: this.rng.range(0.1, 0.26), size: this.rng.range(0.05, 0.09) });
+      } else if (kind === 'mist') {
+        this.spawn({ ...base, vx: this.rng.range(0.05, 0.16), vy: this.rng.range(-0.02, 0.02), size: this.rng.range(0.7, 1.5) });
+      } else if (kind === 'embers') {
+        this.spawn({ ...base, vx: this.rng.range(-0.05, 0.09), vy: this.rng.range(-0.42, -0.18), size: this.rng.range(0.02, 0.05) });
+      } else {
+        this.spawn({ ...base, vx: this.rng.range(-0.03, 0.03), vy: this.rng.range(0.01, 0.06), size: this.rng.range(0.02, 0.045) });
+      }
+    }
+  }
+
   /** Radial burst when a shard, key or heart is gathered. */
   burst(x, y, color, count = 18, speed = 1.6) {
     for (let i = 0; i < count; i++) {
@@ -133,7 +161,7 @@ export class ParticleField {
       p.life -= dt;
       if (p.life <= 0) {
         // Ambient kinds respawn elsewhere so the garden never empties.
-        if ((p.kind === 'firefly' || p.kind === 'mote') && bounds) {
+        if ((p.kind === 'firefly' || p.kind === 'mote' || p.kind.startsWith('weather-')) && bounds) {
           p.x = this.rng.range(0, bounds.cols);
           p.y = this.rng.range(0, bounds.rows);
           p.life = p.maxLife;
@@ -161,6 +189,15 @@ export class ParticleField {
         p.y = -0.2;
         p.x = this.rng.range(0, bounds.cols);
       }
+      if (bounds && p.kind.startsWith('weather-')) {
+        // Wrap weather around the garden so it never thins out.
+        if (p.y > bounds.rows + 0.6) { p.y = -0.5; p.x = this.rng.range(0, bounds.cols); }
+        if (p.y < -0.8) { p.y = bounds.rows + 0.5; p.x = this.rng.range(0, bounds.cols); }
+        if (p.x > bounds.cols + 0.8) p.x = -0.6;
+        if (p.x < -0.8) p.x = bounds.cols + 0.6;
+        if (p.kind === 'weather-petals') p.vx += Math.sin(p.wobble * 1.4) * 0.1 * dt;
+        if (p.kind === 'weather-embers') p.vx += Math.sin(p.wobble * 2.1) * 0.08 * dt;
+      }
       alive.push(p);
     }
     this.particles = alive;
@@ -175,7 +212,7 @@ export class ParticleField {
       if (p.x < view.x0 - 1 || p.x > view.x1 + 1 || p.y < view.y0 - 1 || p.y > view.y1 + 1) continue;
       const { x, y } = project(p.x, p.y);
       const fade = clamp(p.life / Math.min(0.5, p.maxLife), 0, 1);
-      const pulse = p.kind === 'firefly'
+      const pulse = p.kind === 'firefly' || p.kind === 'weather-stardust' || p.kind === 'weather-embers'
         ? 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(p.wobble * 2.2))
         : 1;
       ctx.save();
@@ -184,8 +221,25 @@ export class ParticleField {
       ctx.shadowColor = p.color;
       ctx.shadowBlur = p.kind === 'firefly' || p.kind === 'spiral' ? 9 : 4;
       const r = Math.max(1, p.size * unit);
+      if (p.kind === 'weather-mist') {
+        // Soft bank of crypt mist: layered translucent ellipses.
+        ctx.globalAlpha = fade * 0.13;
+        ctx.shadowBlur = 0;
+        for (let layer = 0; layer < 3; layer++) {
+          ctx.beginPath();
+          ctx.ellipse(x + Math.sin(p.wobble + layer) * 8, y + layer * 4, r * (1 - layer * 0.22), r * 0.32, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+        continue;
+      }
       ctx.beginPath();
-      if (p.kind === 'debris') {
+      if (p.kind === 'weather-petals') {
+        ctx.translate(x, y);
+        ctx.rotate(p.wobble * 1.3);
+        ctx.globalAlpha = fade * 0.85;
+        ctx.ellipse(0, 0, r, r * 0.55, 0, 0, Math.PI * 2);
+      } else if (p.kind === 'debris') {
         ctx.translate(x, y);
         ctx.rotate(p.wobble);
         ctx.rect(-r, -r * 0.6, r * 2, r * 1.2);

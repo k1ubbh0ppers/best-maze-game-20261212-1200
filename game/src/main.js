@@ -12,6 +12,7 @@ import { GardenAudio } from './audio.js';
 import { InputState } from './input.js';
 import { loadSave, storeSave, recordRun, computeRank, computeScore } from './save.js';
 import { Renderer, STAGE_W, STAGE_H, VIEW_W } from './renderer.js';
+import { combineEffects, relicById, achievementById } from './relics.js';
 
 const canvas = document.getElementById('stage');
 canvas.width = STAGE_W;
@@ -67,11 +68,12 @@ class GildedHedgeGame {
       stamina: 100, sprinting: false, speedNow: 0,
       dashTimer: 0, dashCooldown: 0, invulnerable: 0,
       cellX: this.world.start.x, cellY: this.world.start.y,
-      stepAccumulator: 0, portalCooldown: 0, thornCooldown: 0,
+      stepAccumulator: 0, portalCooldown: 0, thornCooldown: 0, snared: 0,
     };
     this.run = {
       seconds: 0, steps: 0, shards: 0, shardValue: 0, keysHeld: 0,
       score: 0, combo: 0, comboTimer: 0, gateHintCooldown: 0,
+      relicsHeld: [], stuns: 0, portalUses: 0, achievementsEarned: [],
     };
     this.walkPath = [];
     this.banner = null;
@@ -79,6 +81,7 @@ class GildedHedgeGame {
     this.particles = new ParticleField(seedLabel);
     this.particles.seedFireflies(this.world.cols, this.world.rows, this.world.biome.accent, 80);
     this.particles.seedMotes(this.world.cols, this.world.rows, this.world.biome.wallLeafLight, 60);
+    this.particles.seedWeather(this.world.cols, this.world.rows, this.world.biome, 80);
     this.camera.x = this.player.x;
     this.camera.y = this.player.y;
     this.camera.zoom = 1;
@@ -125,6 +128,29 @@ class GildedHedgeGame {
   showBanner(text, seconds = 3) {
     if (!this.settings.showHints && seconds < 4) return;
     this.banner = { text, timer: seconds };
+  }
+
+  /** Merged passive effects of the relics held this run. */
+  fx() {
+    return combineEffects(this.run?.relicsHeld ?? []);
+  }
+
+  /** Lantern radius after relic bonuses; renderer and fog share it. */
+  lightRadius() {
+    return this.difficulty.lightRadius * (1 + this.fx().lightBonus);
+  }
+
+  /** Award an achievement once, ever; toast it and remember for results. */
+  award(id) {
+    if (!this.save.achievements) this.save.achievements = [];
+    if (this.save.achievements.includes(id)) return false;
+    this.save.achievements.push(id);
+    this.run.achievementsEarned.push(id);
+    storeSave(this.save);
+    const ach = achievementById(id);
+    this.banner = { text: `✦ Achievement — ${ach.name}: ${ach.blurb}`, timer: 3.6 };
+    this.audio.key();
+    return true;
   }
 
   // ---- main loop ------------------------------------------------------------
@@ -347,7 +373,7 @@ class GildedHedgeGame {
     this.updatePlayer(dt);
     this.updateSentinels(dt);
     this.updateInteractions(dt);
-    revealAround(world, Math.floor(player.x), Math.floor(player.y), this.difficulty.lightRadius * 0.92);
+    revealAround(world, Math.floor(player.x), Math.floor(player.y), this.lightRadius() * 0.92);
     this.updateHover();
     // Camera follows with a gentle lead toward facing.
     const leadX = player.x + Math.cos(player.facing) * 0.55;
@@ -415,6 +441,7 @@ class GildedHedgeGame {
   updatePlayer(dt) {
     const player = this.player;
     player.invulnerable = Math.max(0, player.invulnerable - dt);
+    player.snared = Math.max(0, (player.snared ?? 0) - dt);
     player.dashCooldown = Math.max(0, player.dashCooldown - dt);
     player.portalCooldown = Math.max(0, player.portalCooldown - dt);
     player.thornCooldown = Math.max(0, player.thornCooldown - dt);
@@ -436,7 +463,8 @@ class GildedHedgeGame {
 
     if (this.input.wasPressed(' ', 'e') && player.dashCooldown <= 0) this.tryDashOrInteract(intent);
 
-    const baseSpeed = wantSprint ? 5.3 : 3.45;
+    const rooted = player.snared > 0 && player.dashTimer <= 0;
+    const baseSpeed = (wantSprint ? 5.3 : 3.45) * (1 + this.fx().speedBonus) * (rooted ? 0.12 : 1);
     let vx = intent.active ? intent.x * baseSpeed : 0;
     let vy = intent.active ? intent.y * baseSpeed : 0;
     if (player.dashTimer > 0) {
@@ -485,7 +513,8 @@ class GildedHedgeGame {
     player.dashVx = dirX * 7.5;
     player.dashVy = dirY * 7.5;
     player.dashTimer = 0.17;
-    player.dashCooldown = 0.55;
+    player.dashCooldown = 0.55 * this.fx().dashCooldownScale;
+    player.snared = 0; // a dash tears free of any snare
     player.stamina = Math.max(0, player.stamina - 9);
     this.audio.dash();
   }
@@ -589,16 +618,21 @@ class GildedHedgeGame {
   updateSentinels(dt) {
     const world = this.world;
     const player = this.player;
-    for (const sentinel of world.sentinels) {
+    const hunters = world.warden && !world.warden.banished
+      ? [...world.sentinels, world.warden]
+      : world.sentinels;
+    for (const sentinel of hunters) {
+      const isWarden = sentinel.kind === 'warden';
       if (sentinel.state === 'stunned') {
         sentinel.stunTimer -= dt;
         if (sentinel.stunTimer <= 0) sentinel.state = 'patrol';
         continue;
       }
       const distToPlayer = Math.hypot(player.x - sentinel.x, player.y - sentinel.y);
-      const sees = distToPlayer < this.difficulty.sentinelSight
+      const sight = this.difficulty.sentinelSight * (isWarden ? 1.35 : 1);
+      const sees = distToPlayer < sight
         && hasLineOfSight(world.cells, world.cols, world.rows, sentinel.x, sentinel.y, player.x, player.y);
-      const hears = player.sprinting && distToPlayer < 3.4;
+      const hears = player.sprinting && !this.fx().silentSprint && distToPlayer < 3.4;
       if (sees || hears) {
         sentinel.alert = Math.min(1, sentinel.alert + dt * (sees ? 2.6 : 1.4));
         sentinel.lastSeenCell = world.cells[clamp(Math.floor(player.y), 0, world.rows - 1)][clamp(Math.floor(player.x), 0, world.cols - 1)];
@@ -630,7 +664,7 @@ class GildedHedgeGame {
         }
       }
       const speed = (sentinel.state === 'chase' ? 2.5 : 1.55)
-        * this.difficulty.sentinelSpeed * sentinel.speed;
+        * this.difficulty.sentinelSpeed * sentinel.speed * (isWarden ? 1.08 : 1);
       if (sentinel.path.length) {
         const target = sentinel.path[0];
         const dx = target.x - sentinel.x;
@@ -643,16 +677,39 @@ class GildedHedgeGame {
           sentinel.facing = Math.atan2(dy, dx);
         }
       }
-      // Contact: dash stuns, otherwise it costs a heart.
-      if (distToPlayer < 0.46) {
+      // Contact: dash stuns (and cracks the Warden), otherwise a heart.
+      if (distToPlayer < (isWarden ? 0.62 : 0.46)) {
         if (player.dashTimer > 0) {
-          sentinel.state = 'stunned';
-          sentinel.stunTimer = 2.6;
           sentinel.alert = 0;
           this.particles.burst(sentinel.x, sentinel.y, '#ffd76a', 20, 1.8);
           this.audio.shatter();
-          this.run.score += 200;
-          this.showBanner('Sentinel stunned — its gears spin uselessly', 2.2);
+          this.run.stuns++;
+          if (this.run.stuns >= 5) this.award('sentinel-stunner');
+          if (isWarden) {
+            sentinel.hp--;
+            if (sentinel.hp <= 0) {
+              sentinel.banished = true;
+              this.run.score += 1500;
+              this.save.wardensBanished = (this.save.wardensBanished ?? 0) + 1;
+              storeSave(this.save);
+              this.particles.burst(sentinel.x, sentinel.y, '#ffe9a3', 70, 3.2);
+              this.particles.shatterBurst(sentinel.x, sentinel.y, ['#c9a227', '#ffd76a', '#8a6a14']);
+              if (!this.settings.reduceMotion) this.camera.shake = Math.max(this.camera.shake, 0.8);
+              this.audio.victory();
+              this.award('warden-bane');
+              this.banner = { text: '♜ The Warden is banished! +1,500 — the gate stands unguarded', timer: 3.6 };
+            } else {
+              sentinel.state = 'stunned';
+              sentinel.stunTimer = 1.7 + this.fx().stunBonus;
+              this.run.score += 300;
+              this.showBanner(`Warden cracked! ${sentinel.hp} more dash strike${sentinel.hp > 1 ? 's' : ''} to banish it`, 2.6);
+            }
+          } else {
+            sentinel.state = 'stunned';
+            sentinel.stunTimer = 2.6 + this.fx().stunBonus;
+            this.run.score += 200;
+            this.showBanner('Sentinel stunned — its gears spin uselessly', 2.2);
+          }
         } else if (player.invulnerable <= 0) {
           this.damagePlayer(sentinel.x, sentinel.y, 'sentinel');
           sentinel.state = 'stunned';
@@ -701,12 +758,21 @@ class GildedHedgeGame {
   updateInteractions() {
     const world = this.world;
     const player = this.player;
+    const fx = this.fx();
     for (const shard of world.shards) {
-      if (shard.taken || Math.hypot(shard.x - player.x, shard.y - player.y) > 0.55) continue;
+      if (shard.taken) continue;
+      const shardDist = Math.hypot(shard.x - player.x, shard.y - player.y);
+      // Shard Magnet: nearby shards spiral in on their own.
+      if (fx.magnetRadius > 0 && shardDist < fx.magnetRadius && shardDist > 0.55) {
+        shard.x += ((player.x - shard.x) / shardDist) * 0.045;
+        shard.y += ((player.y - shard.y) / shardDist) * 0.045;
+        continue;
+      }
+      if (shardDist > 0.55) continue;
       shard.taken = true;
       this.run.shards++;
       this.run.combo = Math.min(8, this.run.combo + 1);
-      this.run.comboTimer = 6;
+      this.run.comboTimer = 6 * fx.comboWindowScale;
       const gained = shard.value * Math.max(1, this.run.combo);
       this.run.shardValue += gained;
       this.run.score += gained;
@@ -733,13 +799,52 @@ class GildedHedgeGame {
       this.audio.heart();
       this.showBanner('Heart blossom — one heart restored', 2.4);
     }
+    for (const relic of world.relics ?? []) {
+      if (relic.taken || Math.hypot(relic.x - player.x, relic.y - player.y) > 0.6) continue;
+      relic.taken = true;
+      const def = relicById(relic.relicId);
+      this.run.relicsHeld.push(relic.relicId);
+      this.run.score += 500;
+      this.save.totalRelics = (this.save.totalRelics ?? 0) + 1;
+      if (def.effect.heartBonus) {
+        player.heartsMax += def.effect.heartBonus;
+        player.hearts = Math.min(player.heartsMax, player.hearts + def.effect.heartBonus);
+      }
+      this.particles.burst(relic.x, relic.y, def.color, 34, 2.2);
+      this.particles.spiral(relic.x, relic.y, def.color, 8);
+      this.audio.key();
+      this.banner = { text: `${def.glyph} Relic claimed — ${def.name}: ${def.blurb}`, timer: 3.8 };
+      this.award('relic-hunter');
+      if (this.run.relicsHeld.length >= 3) this.award('relic-trio');
+      storeSave(this.save);
+    }
     for (const thorn of world.thorns) {
-      if (player.thornCooldown > 0) break;
+      if (player.thornCooldown > 0 || fx.thornProof) break;
       if (Math.hypot(thorn.x - player.x, thorn.y - player.y) < 0.4) {
         player.thornCooldown = 1.2;
         this.damagePlayer(thorn.x, thorn.y, 'thorn');
         break;
       }
+    }
+    for (const snare of world.snares ?? []) {
+      if (snare.sprung || player.dashTimer > 0) continue;
+      if (Math.hypot(snare.x - player.x, snare.y - player.y) > 0.34) continue;
+      snare.sprung = true;
+      player.snared = 1.25;
+      this.walkPath = [];
+      this.particles.burst(snare.x, snare.y, '#ffb35c', 18, 1.6);
+      this.audio.sentinelAlert();
+      // The alarm bell: every hunter now knows exactly where you are.
+      const hunters = world.warden && !world.warden.banished
+        ? [...world.sentinels, world.warden] : world.sentinels;
+      for (const hunter of hunters) {
+        hunter.alert = 1;
+        hunter.state = 'chase';
+        hunter.repathTimer = 0;
+        hunter.lastSeenCell = world.cells[player.cellY][player.cellX];
+      }
+      this.banner = { text: '⚠ Clockwork snare! Rooted — dash (Space) to tear free!', timer: 2.8 };
+      break;
     }
     if (player.portalCooldown <= 0) {
       for (const portal of world.portals) {
@@ -753,9 +858,11 @@ class GildedHedgeGame {
         this.walkPath = [];
         this.camera.x = player.x;
         this.camera.y = player.y;
-        revealAround(world, Math.floor(player.x), Math.floor(player.y), this.difficulty.lightRadius);
+        revealAround(world, Math.floor(player.x), Math.floor(player.y), this.lightRadius());
         this.particles.burst(player.x, player.y, '#b48cff', 22, 1.8);
         this.audio.portal();
+        this.run.portalUses++;
+        if (this.run.portalUses >= 5) this.award('portal-hopper');
         this.showBanner('The brass ring folds the garden in two', 2.2);
         break;
       }
@@ -791,10 +898,19 @@ class GildedHedgeGame {
       exploredPercent: explored, multiplier: this.difficulty.scoreMultiplier,
       depth: this.mode === 'endless' ? this.depth : world.levelDef.id,
     });
+    this.award('first-gate');
+    if (rank === 'S') this.award('s-rank');
+    if (explored >= 100) this.award('cartographer');
+    if (world.shards.length > 0 && this.run.shards >= world.shards.length) this.award('shard-hoard');
+    if (this.player.hearts >= this.player.heartsMax) this.award('untouched');
+    if (world.levelDef.biome === 'observatory') this.award('deep-diver');
+    if (world.levelDef.id === 12) this.award('heart-of-hedge');
     this.result = {
       seconds: this.run.seconds, steps: this.run.steps, shards: this.run.shards,
       exploredPercent: explored, hearts: this.player.hearts,
       rank, rankPoints: points, score: score.total, scoreParts: score,
+      relicsHeld: [...this.run.relicsHeld],
+      achievementsEarned: [...this.run.achievementsEarned],
     };
     this.result.improved = recordRun(this.save, {
       mode: this.mode, levelId: world.levelDef.id, depth: this.depth,
@@ -850,8 +966,14 @@ class GildedHedgeGame {
     } else if (world.keys.some((k) => !k.taken && near(k))) this.hoverText = 'Brass key — unlocks the gate';
     else if (world.shards.some((s) => !s.taken && near(s))) this.hoverText = 'Star shard — score, and combo if you hurry';
     else if (world.hearts.some((h) => !h.taken && near(h))) this.hoverText = 'Heart blossom — restores a heart';
+    else if ((world.relics ?? []).some((r) => !r.taken && near(r))) {
+      const found = world.relics.find((r) => !r.taken && near(r));
+      const def = relicById(found.relicId);
+      this.hoverText = `${def.glyph} Relic — ${def.name}: ${def.blurb}`;
+    } else if (world.warden && !world.warden.banished && near(world.warden)) this.hoverText = `♜ Gate Warden — dash-strike it ${world.warden.hp}× to banish`;
     else if (world.sentinels.some((s) => near(s))) this.hoverText = 'Brass sentinel — dash (Space) to stun it';
     else if (world.portals.some(near)) this.hoverText = 'Brass portal ring — step in to fold the garden';
+    else if ((world.snares ?? []).some((s) => !s.sprung && near(s))) this.hoverText = 'Clockwork snare — roots you and rings the alarm';
     else if (world.thorns.some(near)) this.hoverText = 'Thorn bed — costs a heart';
     else if (world.switches.some((s) => !s.pressed && near(s))) this.hoverText = 'Vine switch — step on it to open a gate';
     else if (!world.explored[cy][cx]) this.hoverText = 'Unmapped — your lantern has not reached here';
@@ -900,6 +1022,11 @@ class GildedHedgeGame {
     if (name === 'title') {
       this.state = 'title';
       this.mode = 'campaign';
+      // A veteran gardener's ledger for the poster shot.
+      this.save.unlockedLevel = 12;
+      this.save.totalShards = 148;
+      this.save.achievements = ['first-gate', 's-rank', 'cartographer', 'relic-hunter', 'warden-bane', 'deep-diver'];
+      this.save.wardensBanished = 2;
       placeOnSolution(0.42, 0.62);
       this.camera.x = this.world.cols / 2;
       this.camera.y = this.world.rows / 2;
@@ -910,7 +1037,9 @@ class GildedHedgeGame {
       this.state = 'playing';
       placeOnSolution(0.86, 0.97);
       dressRun({ seconds: 72.4, steps: 186, shards: 5, keys: 1, hearts: 3, stamina: 72, score: 2450 });
-      this.banner = { text: 'Every key is yours — the EXIT gate stands open!', timer: 3 };
+      this.run.relicsHeld = ['lantern-heart'];
+      this.world.relics.forEach((r) => { r.taken = true; });
+      this.banner = { text: '✦ Relic claimed — Lantern Heart: the fog retreats!', timer: 3 };
       if (this.world.sentinels[0]) {
         const s = this.world.sentinels[0];
         s.x = clamp(this.player.x - 2.2, 0.5, this.world.cols - 0.5);
@@ -920,17 +1049,30 @@ class GildedHedgeGame {
       }
     } else if (name === 'deep') {
       this.mode = 'campaign';
-      this.loadLevel(levelById(10), this.seedLabel);
+      // The twelfth depth: observatory marble, stardust weather, and
+      // the crowned Warden itself hunting beside two sentinels.
+      this.loadLevel(levelById(12), this.seedLabel);
       this.state = 'playing';
       placeOnSolution(0.52, 0.66);
       dressRun({ seconds: 148.7, steps: 342, shards: 9, keys: 2, hearts: 3, stamina: 58, score: 6130 });
-      this.banner = { text: 'Brass key taken — 1 lock remains on the gate', timer: 3 };
+      this.run.relicsHeld = ['shard-magnet', 'gear-oil'];
+      this.world.relics.forEach((r) => { r.taken = true; });
+      this.banner = { text: '♜ The Gate Warden has seen you — dash-strike it 3×!', timer: 3 };
       this.world.sentinels.slice(0, 2).forEach((s, i) => {
-        s.x = clamp(this.player.x + (i === 0 ? 2.6 : -3.1), 0.5, this.world.cols - 0.5);
-        s.y = clamp(this.player.y + (i === 0 ? -1.2 : 1.8), 0.5, this.world.rows - 0.5);
+        s.x = clamp(this.player.x + (i === 0 ? 3.4 : -3.6), 0.5, this.world.cols - 0.5);
+        s.y = clamp(this.player.y + (i === 0 ? -1.6 : 2.1), 0.5, this.world.rows - 0.5);
         s.state = i === 0 ? 'chase' : 'patrol';
         s.alert = i === 0 ? 1 : 0.4;
       });
+      if (this.world.warden) {
+        const w = this.world.warden;
+        w.x = clamp(this.player.x + 2.1, 0.5, this.world.cols - 0.5);
+        w.y = clamp(this.player.y - 0.4, 0.5, this.world.rows - 0.5);
+        w.state = 'chase';
+        w.alert = 1;
+        w.hp = 2;
+        w.facing = Math.PI;
+      }
     } else if (name === 'victory') {
       this.mode = 'campaign';
       this.loadLevel(levelById(9), this.seedLabel);
@@ -944,9 +1086,15 @@ class GildedHedgeGame {
       this.camera.x = this.player.x;
       this.camera.y = this.player.y;
       this.clampCamera();
+      this.run.relicsHeld = ['lantern-heart', 'combo-bell'];
+      this.world.relics.forEach((r) => { r.taken = true; });
+      if (this.world.warden) this.world.warden.banished = true;
       this.result = {
         seconds: 164.2, steps: 418, shards: 12, exploredPercent: exploredPercent(this.world),
         hearts: 4, rank: 'S', score: 9840, improved: { time: true, score: true },
+        relicsHeld: ['lantern-heart', 'combo-bell'],
+        achievementsEarned: ['s-rank', 'cartographer', 'warden-bane'],
+        scoreParts: { shardsValue: 4200, speedBonus: 430, heartBonus: 600, mapBonus: 400, depthBonus: 2000 },
       };
       this.nextDepthLabel = 'Enter — Depth 10: Orrery Steps · Esc — title';
       this.state = 'complete';

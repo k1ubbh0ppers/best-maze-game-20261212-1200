@@ -113,6 +113,16 @@ export function drawMinimap(ctx, world, player, rect, options = {}) {
     ctx.lineTo(mx, my + cell * 0.4);
     ctx.stroke();
   }
+  // Relics glimmer violet once their dead end is mapped; the Warden
+  // is a big red crown-dot nobody can miss.
+  for (const relic of world.relics ?? []) {
+    if (relic.taken || !world.explored[relic.cell.y][relic.cell.x]) continue;
+    dot(relic.x, relic.y, Math.max(2.6, cell * 0.32), '#c9a7ff', '#efe6ff');
+  }
+  if (world.warden && !world.warden.banished
+    && world.explored[Math.floor(world.warden.y)]?.[Math.floor(world.warden.x)]) {
+    dot(world.warden.x, world.warden.y, Math.max(3.6, cell * 0.46), '#ff4a3a', '#ffd76a');
+  }
   // The gate beacon: always marked, pulsing, worth finding.
   const pulse = 0.5 + 0.5 * Math.sin((options.time ?? 0) * 3.2);
   const gx = ox + world.gate.x * cell;

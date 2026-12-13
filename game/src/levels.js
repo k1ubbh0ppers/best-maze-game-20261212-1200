@@ -10,6 +10,7 @@ import {
 } from './mazeAlgorithms.js';
 import { buildPatrolRoute, findPath } from './pathfinding.js';
 import { BIOMES } from './biomes.js';
+import { RELICS } from './relics.js';
 
 export const edgeKey = (x, y, wall) => `${x},${y},${wall}`;
 
@@ -96,6 +97,18 @@ export function buildWorld(levelDef, seedLabel) {
     }
   }
 
+  // Clockwork relics: one or two per depth, deepest dead ends first,
+  // each a different rule-bending passive for the rest of the run.
+  const relicPool = [...ends, ...farCells].filter((c) => !taken.has(c));
+  const relicCells = pickSpread(rng, relicPool, levelDef.relics ?? 0, 6);
+  relicCells.forEach((c) => taken.add(c));
+  const relicDeck = rng.shuffled(RELICS);
+  const relics = relicCells.map((cell, i) => ({
+    kind: 'relic', id: `relic-${i}`, relicId: relicDeck[i % relicDeck.length].id,
+    x: cell.x + 0.5, y: cell.y + 0.5, cell,
+    taken: false, bobPhase: rng.range(0, Math.PI * 2),
+  }));
+
   // Thorn beds on corridor floors the player is likely to cross.
   const thornPool = midCells.filter((c) => !taken.has(c));
   const thornCells = pickSpread(rng, thornPool, levelDef.thorns, 3);
@@ -103,6 +116,16 @@ export function buildWorld(levelDef, seedLabel) {
   const thorns = thornCells.map((cell, i) => ({
     kind: 'thorn', id: `thorn-${i}`, x: cell.x + 0.5, y: cell.y + 0.5, cell,
     seed: rng.range(0, 100),
+  }));
+
+  // Clockwork snares: brass jaw traps on busy corridors. Stepping in
+  // roots the gardener and rings an alarm every sentinel can hear.
+  const snarePool = midCells.filter((c) => !taken.has(c));
+  const snareCells = pickSpread(rng, snarePool, levelDef.snares ?? 0, 4);
+  snareCells.forEach((c) => taken.add(c));
+  const snares = snareCells.map((cell, i) => ({
+    kind: 'snare', id: `snare-${i}`, x: cell.x + 0.5, y: cell.y + 0.5, cell,
+    sprung: false, seed: rng.range(0, 100),
   }));
 
   // Portal pairs: brass rings linking distant corners.
@@ -114,9 +137,11 @@ export function buildWorld(levelDef, seedLabel) {
     const b = portalCells[i + 1];
     taken.add(a); taken.add(b);
     const pairId = `portal-${i / 2}`;
+    // Matching glyphs over each twin so pairs read at a glance.
+    const glyph = ['Ⅰ', 'Ⅱ', 'Ⅲ'][i / 2] ?? '✦';
     portals.push(
-      { kind: 'portal', id: `${pairId}-a`, pairId, x: a.x + 0.5, y: a.y + 0.5, cell: a, hue: i * 47 },
-      { kind: 'portal', id: `${pairId}-b`, pairId, x: b.x + 0.5, y: b.y + 0.5, cell: b, hue: i * 47 },
+      { kind: 'portal', id: `${pairId}-a`, pairId, glyph, x: a.x + 0.5, y: a.y + 0.5, cell: a, hue: i * 47 },
+      { kind: 'portal', id: `${pairId}-b`, pairId, glyph, x: b.x + 0.5, y: b.y + 0.5, cell: b, hue: i * 47 },
     );
   }
 
@@ -263,6 +288,30 @@ export function buildWorld(levelDef, seedLabel) {
     bobPhase: rng.range(0, Math.PI * 2),
   }));
 
+  // The Warden: a crowned brass owl three times a sentinel's size,
+  // posted near the gate on biome-final depths. Three dash strikes
+  // banish it for a relic-grade reward; until then it hunts harder.
+  let warden = null;
+  if ((levelDef.warden ?? 0) > 0) {
+    const nearGate = [];
+    for (const row of cells) {
+      for (const cell of row) {
+        const d = Math.abs(cell.x - gate.x) + Math.abs(cell.y - gate.y);
+        if (d >= 2 && d <= 5 && !taken.has(cell)) nearGate.push(cell);
+      }
+    }
+    const home = pickSpread(rng, nearGate.length ? nearGate : farCells, 1, 0)[0] ?? gate;
+    warden = {
+      kind: 'warden', id: 'warden-0',
+      x: home.x + 0.5, y: home.y + 0.5, home,
+      route: buildPatrolRoute(cells, cols, rows, home, rng, 5),
+      routeIndex: 0, path: [], pathIndex: 0,
+      state: 'patrol', speed: 1.12, facing: rng.range(0, Math.PI * 2),
+      alert: 0, stunTimer: 0, repathTimer: 0.2, lastSeenCell: null,
+      bobPhase: rng.range(0, Math.PI * 2), hp: 3, hpMax: 3, banished: false,
+    };
+  }
+
   return {
     levelDef,
     biome,
@@ -282,13 +331,16 @@ export function buildWorld(levelDef, seedLabel) {
     keys,
     shards,
     hearts,
+    relics,
     thorns,
+    snares,
     portals,
     switches,
     vineGates,
     breakables,
     oneWays,
     sentinels,
+    warden,
     explored: Array.from({ length: rows }, () => new Array(cols).fill(false)),
     exploredCount: 0,
     markers: [],

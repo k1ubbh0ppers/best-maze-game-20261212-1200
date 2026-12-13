@@ -24,6 +24,9 @@ export function freshSave() {
     dailyBest: {}, // seedLabel -> seconds
     totalShards: 0,
     totalRuns: 0,
+    achievements: [], // achievement ids, in the order they bloomed
+    totalRelics: 0,
+    wardensBanished: 0,
     settings: { ...DEFAULT_SETTINGS },
   };
 }
@@ -44,6 +47,7 @@ export function loadSave(storage = safeStorage()) {
       bestScores: parsed.bestScores ?? {},
       dailyBest: parsed.dailyBest ?? {},
       completedLevels: Array.isArray(parsed.completedLevels) ? parsed.completedLevels : [],
+      achievements: Array.isArray(parsed.achievements) ? parsed.achievements : [],
     };
   } catch {
     return freshSave();

@@ -21,6 +21,8 @@ export const BIOMES = {
     glow: 'rgba(255, 200, 90, 0.55)',
     fog: 'rgba(10, 18, 24, 0.88)',
     decor: ['rose', 'firefly', 'topiary', 'lantern'],
+    weather: 'petals', weatherColor: '#ffb7c9', wallTop: '#57b06a',
+    floorGlow: 'rgba(255, 215, 106, 0.10)', finial: 'brass-ball',
     ambientRoot: 196.0, // G3
     scale: [0, 2, 4, 7, 9, 12],
   },
@@ -42,6 +44,8 @@ export const BIOMES = {
     glow: 'rgba(110, 240, 210, 0.5)',
     fog: 'rgba(4, 12, 18, 0.9)',
     decor: ['reed', 'ripple', 'bell', 'mushroom'],
+    weather: 'mist', weatherColor: '#9ff5e0', wallTop: '#6fc4b2',
+    floorGlow: 'rgba(110, 240, 210, 0.10)', finial: 'bell',
     ambientRoot: 174.61, // F3
     scale: [0, 3, 5, 7, 10, 12],
   },
@@ -63,6 +67,8 @@ export const BIOMES = {
     glow: 'rgba(255, 150, 60, 0.55)',
     fog: 'rgba(24, 10, 6, 0.88)',
     decor: ['ember', 'orchid', 'pipe', 'candle'],
+    weather: 'embers', weatherColor: '#ffb35c', wallTop: '#e89a52',
+    floorGlow: 'rgba(255, 150, 60, 0.12)', finial: 'flame',
     ambientRoot: 220.0, // A3
     scale: [0, 2, 3, 7, 8, 12],
   },
@@ -84,6 +90,8 @@ export const BIOMES = {
     glow: 'rgba(170, 180, 255, 0.55)',
     fog: 'rgba(6, 8, 24, 0.9)',
     decor: ['star', 'orrery', 'telescope', 'comet'],
+    weather: 'stardust', weatherColor: '#cfd6ff', wallTop: '#8a94e0',
+    floorGlow: 'rgba(170, 180, 255, 0.10)', finial: 'orb',
     ambientRoot: 246.94, // B3
     scale: [0, 2, 4, 6, 9, 11, 12],
   },
@@ -182,6 +190,15 @@ export const LEVELS = [
   },
 ];
 
+// v2 garden furniture, layered onto every depth: clockwork relics in
+// dead ends, snare traps on corridors, and a crowned Warden standing
+// guard over the final gate of each biome (depths 6, 9 and 12).
+for (const level of LEVELS) {
+  level.relics = level.id === 1 ? 0 : level.id >= 9 ? 2 : 1;
+  level.snares = level.id < 4 ? 0 : Math.min(6, level.id - 2);
+  level.warden = [6, 9, 12].includes(level.id) ? 1 : 0;
+}
+
 export function levelById(id) {
   return LEVELS.find((l) => l.id === id) ?? LEVELS[0];
 }
@@ -207,6 +224,9 @@ export function endlessLevel(depth) {
     switches: Math.min(4, Math.floor(depth / 3)),
     breakables: Math.min(6, depth),
     oneWays: Math.min(4, Math.floor(depth / 3)),
+    relics: depth >= 5 ? 2 : 1,
+    snares: Math.min(7, depth),
+    warden: depth % 4 === 0 ? 1 : 0,
     parSeconds: 40 + depth * 22,
     objective: 'Descend as far as the hedge allows',
     intro: 'The hedge has no bottom. It only has deeper.',
